@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from bench import realtime_tools
 from bench.realtime_tools import Call, Case, Suite, is_expected, probe
-from bench.voice_tasks import CHUNK_SAMPLES, CHUNK_SECONDS, Recording
+from bench.voice_session import CHUNK_SAMPLES, CHUNK_SECONDS, Recording
 from websockets.asyncio.server import ServerConnection, serve
 
 LOUD_CHUNK = struct.pack("<h", 8000) * CHUNK_SAMPLES

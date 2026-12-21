@@ -9,18 +9,17 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
-from bench import voice_tasks
-from bench.voice_tasks import (
+from bench import voice_session
+from bench.voice_session import (
     CHUNK_SAMPLES,
     SAMPLE_RATE_HZ,
-    SCENARIOS,
     Occurrence,
     Recording,
     Session,
-    judge,
     load_recording,
     play_scenario,
 )
+from bench.voice_tasks import SCENARIOS, judge
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 
@@ -58,9 +57,9 @@ class VoiceTasksTest(unittest.IsolatedAsyncioTestCase):
         async with serve(gateway, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             with (
-                patch.object(voice_tasks, "LEAD_IN_SECONDS", 0),
-                patch.object(voice_tasks, "SETTLE_SECONDS", 0.5),
-                patch.object(voice_tasks, "RUN_LIMIT_SECONDS", 10),
+                patch.object(voice_session, "LEAD_IN_SECONDS", 0),
+                patch.object(voice_session, "SETTLE_SECONDS", 0.5),
+                patch.object(voice_session, "RUN_LIMIT_SECONDS", 10),
             ):
                 async with connect(f"ws://127.0.0.1:{port}") as socket:
                     session = await play_scenario(

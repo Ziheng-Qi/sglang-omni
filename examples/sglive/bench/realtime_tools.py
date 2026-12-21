@@ -13,14 +13,8 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from bench.voice_tasks import (
-    CHUNK_SAMPLES,
-    CHUNK_SECONDS,
-    ROOT,
-    Recording,
-    load_recording,
-    spread,
-)
+from bench.voice_session import CHUNK_SAMPLES, CHUNK_SECONDS, Recording, load_recording
+from bench.voice_tasks import ROOT, spread
 from pydantic import BaseModel, JsonValue
 from websockets.asyncio.client import ClientConnection, connect
 

@@ -103,6 +103,57 @@ class RealtimeToolsTest(unittest.IsolatedAsyncioTestCase):
             all(event["event_id"] for event in received if "event_id" in event)
         )
 
+    async def test_sound_before_the_end_of_speech_is_negative(self) -> None:
+        """A model that starts to speak while the user still talks is timed before the end of the speech, not dropped."""
+
+        async def server(socket: ServerConnection) -> None:
+            has_spoken = False
+            async for message in socket:
+                event = json.loads(message)
+                if event["type"] == "session.update":
+                    await socket.send(json.dumps({"type": "session.updated"}))
+                elif (
+                    event["type"] == "input_audio_buffer.append"
+                    and event["audio"].strip("A=") != ""
+                    and not has_spoken
+                ):
+                    has_spoken = True
+                    sound = {
+                        "type": "response.output_audio.delta",
+                        "response_id": "response-1",
+                        "delta": "AAAA",
+                    }
+                    await socket.send(json.dumps(sound))
+                    done = {"type": "response.done", "response": {"id": "response-1"}}
+                    await socket.send(json.dumps(done))
+                else:
+                    pass
+
+        suite = Suite(
+            session={},
+            call_outputs={},
+            cases={"chat": Case(recording="chat", call=None)},
+        )
+        recording = Recording(chunks=[LOUD_CHUNK] * 4, speech_chunks=4)
+        async with serve(server, "127.0.0.1", 0) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            with (
+                patch.object(realtime_tools, "LEAD_IN_SECONDS", CHUNK_SECONDS),
+                patch.object(realtime_tools, "QUIET_SECONDS", 0.5),
+            ):
+                result = await probe(
+                    f"ws://127.0.0.1:{port}", suite, "chat", 0, recording, None
+                )
+        self.assertTrue(result.passed)
+        # The sound answers the first of four loud chunks, three chunks before the last one leaves.
+        self.assertIsNotNone(result.first_audio_ms)
+        self.assertLess(result.first_audio_ms, -2 * CHUNK_SECONDS * 1000)
+        self.assertGreater(result.first_audio_ms, -4 * CHUNK_SECONDS * 1000)
+        self.assertEqual(
+            [kind for after_speech_ms, kind in result.events if after_speech_ms < 0],
+            ["response.done"],
+        )
+
     def test_expected_call(self) -> None:
         """Only the one call the case names passes, with its words and its point; small talk passes only without a call."""
         task = Case(recording="wiki", call="computer_task", arguments=("改搜", "vllm"))

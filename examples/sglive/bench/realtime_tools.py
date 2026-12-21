@@ -1,6 +1,6 @@
 """Probes which tool a full-duplex model calls for one spoken request, straight on /v1/realtime.
 
-Every case opens its own session with the suite's session.update, plays one recorded utterance at the pace of a live microphone (after a screenshot, when the case has one), answers any call with the suite's output for that tool, and checks the call's name and arguments. The suite is a JSON file, so the tools and the prompt are those of the model under test. Usage, from examples/sglive: python -m bench.realtime_tools REALTIME_URL SUITE RECORDINGS --runs 3
+Every case opens its own session with the suite's session.update, plays one recorded utterance at the pace of a live microphone (after a screenshot, when the case has one), answers any call with the suite's output for that tool, and checks the call's name and arguments. Times count from the end of the utterance, so a sound or a call the model makes before the user has finished is negative. The suite is a JSON file, so the tools and the prompt are those of the model under test. Usage, from examples/sglive: python -m bench.realtime_tools REALTIME_URL SUITE RECORDINGS --runs 3
 """
 
 import argparse
@@ -112,15 +112,15 @@ async def speak(
     socket: ClientConnection,
     recording: Recording,
     image: bytes | None,
-    speech_end: asyncio.Future[float],
+    lead_in_chunks: int,
+    started: float,
 ) -> None:
-    """Streams silence, the screenshot, the utterance, then silence without end, in chunks on a fixed clock."""
+    """Streams silence, the screenshot, the utterance, then silence without end, one chunk per tick of a clock that begins at started."""
     silence = bytes(CHUNK_SAMPLES * 2)
-    lead_in_chunks = round(LEAD_IN_SECONDS / CHUNK_SECONDS)
     chunks = itertools.chain(
         [silence] * lead_in_chunks, recording.chunks, itertools.repeat(silence)
     )
-    next_send = time.perf_counter()
+    next_send = started
     for sequence, chunk in enumerate(chunks):
         if sequence == lead_in_chunks and image is not None:
             shown = {
@@ -139,10 +139,6 @@ async def speak(
             "sglang": {"seq": sequence},
         }
         await socket.send(json.dumps(heard))
-        if sequence + 1 == lead_in_chunks + recording.speech_chunks:
-            speech_end.set_result(time.perf_counter())
-        else:
-            pass
         next_send += CHUNK_SECONDS
         await asyncio.sleep(max(0.0, next_send - time.perf_counter()))
 
@@ -179,16 +175,20 @@ async def probe(
                 raise RuntimeError(f"the server refused the suite's session: {message}")
             else:
                 pass
-        speech_end: asyncio.Future[float] = asyncio.get_running_loop().create_future()
-        sender = asyncio.create_task(speak(socket, recording, image, speech_end))
-        last_heard = time.perf_counter()
+        # The sender keeps a fixed clock, so the moments the utterance starts and its last loud chunk leaves are known ahead, and a sound or a call that comes before the user has finished gets a negative time.
+        lead_in_chunks = round(LEAD_IN_SECONDS / CHUNK_SECONDS)
+        started = time.perf_counter()
+        speech_start = started + lead_in_chunks * CHUNK_SECONDS
+        speech_end = speech_start + (recording.speech_chunks - 1) * CHUNK_SECONDS
+        sender = asyncio.create_task(
+            speak(socket, recording, image, lead_in_chunks, started)
+        )
+        last_heard = started
         while True:
             now = time.perf_counter()
-            if not speech_end.done():
-                pass
-            elif now - speech_end.result() >= CASE_LIMIT_SECONDS or (
+            if now - speech_end >= CASE_LIMIT_SECONDS or (
                 not open_responses
-                and now - max(speech_end.result(), last_heard) >= QUIET_SECONDS
+                and now - max(speech_end, last_heard) >= QUIET_SECONDS
             ):
                 break
             else:
@@ -199,17 +199,13 @@ async def probe(
                 continue
             event = ServerEvent.model_validate_json(message)
             last_heard = time.perf_counter()
-            after_speech_ms = (
-                round((last_heard - speech_end.result()) * 1000, 1)
-                if speech_end.done()
-                else None
-            )
+            after_speech_ms = round((last_heard - speech_end) * 1000, 1)
             if event.response_id:
                 open_responses.add(event.response_id)
             else:
                 pass
             if event.type == "response.output_audio.delta":
-                if first_audio_ms is None:
+                if first_audio_ms is None and last_heard >= speech_start:
                     first_audio_ms = after_speech_ms
                 else:
                     pass
@@ -222,8 +218,7 @@ async def probe(
                     Call(
                         name=event.name,
                         arguments=event.arguments,
-                        # A call before the speech ended is counted from the start of the case instead.
-                        after_speech_ms=after_speech_ms or 0.0,
+                        after_speech_ms=after_speech_ms,
                     )
                 )
                 answer = {
@@ -244,7 +239,7 @@ async def probe(
                 errors.append(str(message)[:300])
             else:
                 pass
-            events.append((after_speech_ms or 0.0, event.type))
+            events.append((after_speech_ms, event.type))
         sender.cancel()
     return Result(
         case=name,

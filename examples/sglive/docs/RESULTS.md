@@ -316,3 +316,45 @@ The server took only the 896 tokens of the system prompt and the tool list from 
 Every request waits for the routing call, so the router now reads only the newest events, which is what the 16-line log tail gave it: its prompt is the same as before this change. The executor reads the whole memory, and its default limit is 2000 characters and not 4000 for the same reason.
 
 Not verified: the time of an executor step with a context at the size limit (the table is the routing call); a server with more memory or several GPUs, where a prefix cache that holds the session part would change the cost; the tools executor style; spoken input and desktop mode; and a real-model session long enough to reach the size limit.
+
+## Sophon-Realtime v2 as the voice and the brain, whole tasks by voice (one H100, 2026-12-21)
+
+One rented H100 (80 GB). `adventists-ai/Sophon-Realtime-v2-29B` on sglang-omni #5420 at c61e3d6, served with the command of that pull request; the gateway of #5365 at 96f72d8 with `SOPHON_MODE=brain`, where the model hears the user and hands a task to the screen executor with a `computer_task` call, and the executor is the same model's thinker; headless Chromium and the test pages on the same machine. Recordings are the sentences of `tests/make_wavs.py` from `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (voice Ryan). One session at a time. The server took 340 s to start and held 73.0 GB of GPU memory after the start and 74.9 GB after the runs.
+
+`python -m bench.voice_tasks <wav dir> --runs 5` starts a gateway and a browser for every run, plays the recordings at real-time pace and passes a run by what the page shows afterwards and by the events the scenario is about. Times count from the end of speech in the recording, which is 0.64 s before the gateway's `speech_stopped` (its VAD waits for 0.6 s of silence). Milliseconds, median (min to max), 5 runs each:
+
+| Scenario | Passed | First action | First voice | Follow-up, from the end of its own speech |
+|---|---|---|---|---|
+| Form, "确认" at the submit prompt | 5/5 | 3833 (3779 to 3901) | 756 (747 to 766) | next action 1805 (1743 to 1834) |
+| Form, "取消" at the submit prompt | 4/5 | 3821 (3793 to 3912) | 752 (748 to 761) | declined 1785 (1775 to 1812), 4 runs |
+| Form, "停下来" after the first action | 5/5 | 3847 (3796 to 3874) | 760 (749 to 764) | stopped 2585 (2563 to 2856) |
+| Form, "等等，名字改成 Grace Hopper，赛道选 Training" after the first action, then "确认" | 5/5 | 3852 (3810 to 3868) | 754 (746 to 761) | new task 2994 (2948 to 3021); next action after "确认" 1674 (1640 to 1703) |
+| Wiki, search SGLang and read the first paragraph | 5/5 | 3304 (3288 to 3386) | -1137 (-1215 to 787) | |
+| Wiki, "等等，改搜 vLLM" after the first action | 0/5 | 3323 (3226 to 3345) | -1139 (-1204 to -1129) | new task 2914 (2446 to 3024) |
+
+The first action waits for the hand-off. The `computer_task` call came 3.36 s after the end of speech on the form and 2.82 s on the wiki (medians of 20 and 10 runs), and the executor's first action 0.47 s and 0.50 s after the call. The executor's model time was 271 ms per action line at the median and 442 ms at p90 (189 lines). The model rewrites the request before it hands it over; for the form: `Fill in the workshop signup form: type "Ada Lovelace" in the Full name field, type "ada@example.com" in the Email field, select "Agents" from the Track dropdown, check the "I need a vegetarian lunch" checkbox, then click Submit.`
+
+In the 15 runs with a spoken stop or revision, one `type` that was under way landed 6 ms after the gateway heard the interruption; no other action started between then and the stop or the new task, and none after a stop.
+
+The changed wiki search failed in the executor, as #5420 reports for 5 of its 8 runs. Sophon switched every time: the old task was superseded and the new instruction kept the first paragraph (`在 Miniwiki 搜索框里输入 vLLM 并点击 Search，然后把结果页第一段读给我听。`). The new task searched vLLM, then clicked `252 270` three times and ended with `Stuck: 'click 252 270 vLLM' has no effect.` The link spans y 209 to 235 on the 0 to 1000 grid. The plain search misses the same way once in every run (`click 262 269`) and then hits (`click 262 217`). The search box sits 48.8 lower on the start page than on the results page, and the link's centre plus that is 270.8, so the click is where the link would be under the start page's layout. That fits the reading in #5420 that the step answers for the page before it changed; alone with one screenshot the model points at the right spot (direct clicks below).
+
+The failed cancel: after "取消。" the model said "Understood, proceeding with the submission.", the sentence it also uses after "确认。", and made no `answer_confirmation` call. Nothing was submitted, and the request stayed open until the run's limit of 150 s. In the other four runs it said "Understood, stopping the task now." and declined.
+
+The negative first voice on the wiki is the model answering before the user has finished. The recording pauses for about 0.8 s after "在这个百科里搜索 SGLang，"; in 9 of 10 runs the model said "好的，正在搜索 SGLang。" at that pause, while the sentence went on, and said it again at the end. The call still waited for the whole sentence.
+
+Tool calls alone, straight on `/v1/realtime` with the session of the brain mode and no screenshot (`python -m bench.realtime_tools ws://HOST:PORT/v1/realtime bench/realtime_tools_sophon.json <wav dir> --runs 5`), 5 runs each:
+
+| Utterance | Expected | Passed | Call complete | First sound after the end of speech |
+|---|---|---|---|---|
+| Form request | `computer_task` with the name and the track | 5/5 | 2942 (2927 to 3575) | 753 (744 to 1373) |
+| Wiki request | `computer_task` with SGLang | 5/5 | 2321 (2294 to 2614) | 605 (602 to 632) |
+| "停下来。" | `stop_task` | 5/5 | 1494 (1464 to 1539) | 920 (796 to 981) |
+| "你好，今天过得怎么样？" | no call | 5/5 | | 622 (616 to 631) |
+
+The call is complete later the longer its arguments are. The model opened its response 0.58 to 1.25 s after the end of speech (20 runs, median 0.66 s). It had already answered at a pause inside the utterance in 4 of 5 form runs, 3 of 5 wiki runs and all 5 small-talk runs; this version of the probe did not time sound before the end of speech, so the last column is the first sound after it.
+
+Direct clicks, exploratory: the same socket with one `click(x, y)` tool, a screenshot of the form and a spoken "Click the Submit button.", "Tick the vegetarian lunch box." or "Click the email field.". The point was inside the control in 15 of 15 runs and the same in every run (`294 544`, `258 465`, `500 297`), with the call complete 2502, 2517 and 2879 ms after the end of speech. This is one step on one page with three controls and no executor.
+
+Against the numbers in #5420 (the stop call 0.8 to 0.9 s after the user finishes, the confirmation 0.6 s, the first voice 0.2 s on a search request): here the `stop_task` call came 2.59 s after the end of speech during a task and 1.49 s in an idle session, `answer_confirmation` 1.72 s (10 runs), and the first sound after the end of speech 0.6 to 0.9 s at the median. Where "finishes" is counted may differ; that was not checked.
+
+Not measured: the cascade on the same machine, so there is no baseline for the first action here; the 4 voice tasks of the SGLive eval, whose recordings and pass criteria differ from these scenarios; Realtime-Venus; more than one session at a time; a live microphone, other voices and the desktop mode.

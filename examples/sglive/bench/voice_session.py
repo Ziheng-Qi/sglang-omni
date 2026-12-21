@@ -21,6 +21,7 @@ CHUNK_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE_HZ
 # The gateway's default VAD_RMS: it takes speech to end with the last chunk this loud, and so do the latencies here.
 SPEECH_RMS = 500
 LEAD_IN_SECONDS = 2
+STARTUP_LIMIT_SECONDS = 60
 # A run ends once no task is running and nothing was said or finished for this long; it must outlast the reaction to a change of plan.
 SETTLE_SECONDS = 8
 RUN_LIMIT_SECONDS = 150
@@ -30,17 +31,25 @@ TASK_ENDS = ("done", "declined", "stopped", "error")
 
 @dataclass(kw_only=True, frozen=True)
 class FollowUp:
-    """An utterance played once an event of kind after has arrived; an event of kind reaction shows the gateway acted on it."""
+    """An utterance played once count events of kind after have arrived since the utterance before it was queued.
+
+    With action set, only action events of that name count. An event of kind reaction shows the gateway acted on it.
+    """
 
     recording: str
     after: str
     reaction: str
+    count: int = 1
+    action: str = ""
     delay_seconds: float = 0.0
 
 
 @dataclass(kw_only=True, frozen=True)
 class Scenario:
-    """One voice task: what is said, which events must happen, and what the open tabs must and must not show at the end."""
+    """One voice task: what is said, which events must happen, and what the open tabs must and must not show at the end.
+
+    With answer_words set, the answers the executor gave must hold one of them.
+    """
 
     start_page: str
     opening: str
@@ -48,6 +57,7 @@ class Scenario:
     required: tuple[str, ...] = ()
     expected: tuple[str, ...] = ()
     forbidden: tuple[str, ...] = ()
+    answer_words: tuple[str, ...] = ()
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -58,10 +68,16 @@ class Recording:
     speech_chunks: int
 
 
+class GatewayAction(BaseModel):
+    action: str = ""
+
+
 class GatewayEvent(BaseModel):
     type: str
     reason: str = ""
     text: str = ""
+    answer: str = ""
+    action: GatewayAction | None = None
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -89,6 +105,7 @@ class Session:
     occurrences: list[Occurrence]
     first_voice: float | None
     voice_text: str
+    answers: str
 
 
 def load_recording(path: Path) -> Recording:
@@ -172,9 +189,11 @@ async def play_scenario(
     loop.call_later(LEAD_IN_SECONDS, queue.put_nowait, scenario.opening)
     queued = 1
     follow_ups = list(scenario.follow_ups)
+    matches = 0
     occurrences: list[Occurrence] = []
     first_voice: float | None = None
     voice_text = ""
+    answers = ""
     is_task_running = False
     quiet_since = time.perf_counter()
     opening_from = quiet_since + LEAD_IN_SECONDS
@@ -215,9 +234,23 @@ async def play_scenario(
         occurrences.append(
             Occurrence(seconds=now, kind=kind, detail=str(message)[:300])
         )
-        is_due = bool(follow_ups) and kind == follow_ups[0].after
+        if kind == "done":
+            answers += " " + event.answer
+        else:
+            pass
+        action_name = event.action.action if event.action is not None else ""
+        if (
+            follow_ups
+            and kind == follow_ups[0].after
+            and follow_ups[0].action in ("", action_name)
+        ):
+            matches += 1
+            is_due = matches == follow_ups[0].count
+        else:
+            is_due = False
         if is_due:
             follow_up = follow_ups.pop(0)
+            matches = 0
             loop.call_later(
                 follow_up.delay_seconds, queue.put_nowait, follow_up.recording
             )
@@ -237,4 +270,5 @@ async def play_scenario(
         occurrences=occurrences,
         first_voice=first_voice,
         voice_text=voice_text,
+        answers=answers,
     )

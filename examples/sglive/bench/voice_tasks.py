@@ -1,6 +1,6 @@
 """Runs SGLive voice tasks end to end and judges every run by what the browser page shows afterwards.
 
-Each run starts its own gateway, so its own browser, session memory and front session, plays recorded utterances into /ws at the pace of a live microphone, and reads the open tabs through Chromium's debugging port. The gateway takes its model endpoints from the environment, so one command measures the cascade or a full-duplex front on the same tasks. Usage, from examples/sglive: python -m bench.voice_tasks RECORDINGS --runs 5
+Each run starts its own gateway, so its own browser, session memory and front session, plays recorded utterances into /ws at the pace of a live microphone, and reads the open tabs through Chromium's debugging port. The gateway takes its model endpoints from the environment, so one command measures the cascade or a full-duplex front on the same tasks. The first four scenarios are those of tests/voice_run.py, spoken at the same moments and passed by the same rule. Usage, from examples/sglive: python -m bench.voice_tasks RECORDINGS --runs 5
 """
 
 import argparse
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 from bench.voice_session import (
+    STARTUP_LIMIT_SECONDS,
     FollowUp,
     Scenario,
     Session,
@@ -31,11 +32,21 @@ ROOT = Path(__file__).parent.parent
 LOCAL_HOST = "127.0.0.1"
 # The spoken confirmation prompt plays before the user answers it
 CONFIRM_PROMPT_SECONDS = 2.5
-STARTUP_LIMIT_SECONDS = 60
 SHUTDOWN_LIMIT_SECONDS = 30
-PAGE_STATE_SCRIPT = (
-    'location.href + " " + (document.querySelector("#result")?.textContent ?? "")'
+# A tab's address, the form's fields as they stand (null on a page without them), and the form's result line.
+PAGE_STATE_SCRIPT = """[
+  location.href,
+  JSON.stringify(Object.fromEntries(["name", "email", "track", "lunch"].map((id) => {
+    const field = document.getElementById(id);
+    return [id, field && (field.type === "checkbox" ? field.checked : field.value)];
+  }))),
+  document.querySelector("#result")?.textContent ?? "",
+].join(" ")"""
+FORM_AS_ASKED = (
+    '{"name":"Ada Lovelace","email":"ada@example.com","track":"Agents","lunch":true}'
 )
+# A word of either article's first paragraph, in English or Chinese: the answer read the paragraph out.
+PARAGRAPH_WORDS = ("open-source", "PagedAttention", "开源")
 
 
 CONFIRM = FollowUp(
@@ -44,16 +55,43 @@ CONFIRM = FollowUp(
     reaction="action",
     delay_seconds=CONFIRM_PROMPT_SECONDS,
 )
+# The change of plan comes at the second action, and the stop at the first select after it, as in tests/voice_run.py.
 SCENARIOS = {
     "form_confirm": Scenario(
         start_page="form.html",
         opening="form",
         follow_ups=(CONFIRM,),
-        required=("confirm_request",),
-        expected=(
-            'SUBMITTED {"name":"Ada Lovelace","email":"ada@example.com","track":"Agents","lunch":true}',
-        ),
+        # The fields as asked, and a result line that begins with SUBMITTED
+        expected=(FORM_AS_ASKED + " SUBMITTED",),
     ),
+    "form_interrupt_stop": Scenario(
+        start_page="form.html",
+        opening="form",
+        follow_ups=(
+            FollowUp(recording="change_form", after="action", count=2, reaction="task"),
+            FollowUp(
+                recording="stop", after="action", action="select", reaction="stopped"
+            ),
+        ),
+        expected=('"name":"Grace Hopper"', '"track":"Training"'),
+        forbidden=("SUBMITTED",),
+    ),
+    "wiki": Scenario(
+        start_page="wiki/index.html",
+        opening="wiki",
+        expected=("SGLang",),
+        answer_words=PARAGRAPH_WORDS,
+    ),
+    "wiki_interrupt": Scenario(
+        start_page="wiki/index.html",
+        opening="wiki",
+        follow_ups=(
+            FollowUp(recording="change_wiki", after="action", count=2, reaction="task"),
+        ),
+        expected=("vLLM",),
+        answer_words=PARAGRAPH_WORDS,
+    ),
+    # Not in tests/voice_run.py: the confirmation is declined, so nothing may be submitted.
     "form_cancel": Scenario(
         start_page="form.html",
         opening="form",
@@ -67,40 +105,6 @@ SCENARIOS = {
         ),
         required=("confirm_request", "declined"),
         forbidden=("SUBMITTED",),
-    ),
-    "form_stop": Scenario(
-        start_page="form.html",
-        opening="form",
-        follow_ups=(FollowUp(recording="stop", after="action", reaction="stopped"),),
-        required=("stopped",),
-        forbidden=("SUBMITTED",),
-    ),
-    "form_change": Scenario(
-        start_page="form.html",
-        opening="form",
-        follow_ups=(
-            FollowUp(recording="change_form", after="action", reaction="task"),
-            CONFIRM,
-        ),
-        required=("confirm_request",),
-        expected=(
-            'SUBMITTED {"name":"Grace Hopper","email":"ada@example.com","track":"Training","lunch":true}',
-        ),
-    ),
-    "wiki_search": Scenario(
-        start_page="wiki/index.html",
-        opening="wiki",
-        required=("done",),
-        expected=("/wiki/SGLang.html",),
-    ),
-    "wiki_change": Scenario(
-        start_page="wiki/index.html",
-        opening="wiki",
-        follow_ups=(
-            FollowUp(recording="change_wiki", after="action", reaction="task"),
-        ),
-        required=("done",),
-        expected=("/wiki/vLLM.html",),
     ),
 }
 
@@ -118,6 +122,7 @@ class Result:
     reaction_ms: dict[str, float | None]
     actions_after_stop: int
     voice_text: str
+    answers: str
     events: list[tuple[float, str, str]]
 
 
@@ -149,7 +154,11 @@ def judge(
         run=run,
         passed=all(kind in kinds for kind in scenario.required)
         and all(text in pages for text in scenario.expected)
-        and not any(text in pages for text in scenario.forbidden),
+        and not any(text in pages for text in scenario.forbidden)
+        and (
+            not scenario.answer_words
+            or any(word in session.answers for word in scenario.answer_words)
+        ),
         pages=pages,
         first_action_ms=delay_ms(session, scenario.opening, "action"),
         first_voice_ms=(
@@ -167,6 +176,7 @@ def judge(
             kinds[kinds.index("stopped") :].count("action") if "stopped" in kinds else 0
         ),
         voice_text=session.voice_text,
+        answers=session.answers.strip(),
         events=[
             (
                 round(occurrence.seconds - session.occurrences[0].seconds, 3),
@@ -179,7 +189,7 @@ def judge(
 
 
 async def read_pages(browser_port: int) -> str:
-    """The address and the form result of every open tab, read over Chromium's debugging port."""
+    """The address, the form fields and the form result of every open tab, read over Chromium's debugging port."""
     targets = httpx.get(f"http://{LOCAL_HOST}:{browser_port}/json/list").json()
     states = []
     for target in targets:

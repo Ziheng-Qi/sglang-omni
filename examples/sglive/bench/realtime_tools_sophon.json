@@ -1,0 +1,102 @@
+{
+  "session": {
+    "type": "realtime",
+    "instructions": "你是一个能操作电脑浏览器的语音助手，你能看到屏幕截图。用户要你在电脑上做事（点击、填写、搜索、打开页面、阅读网页内容、打字）时，调用 computer_task，把要做的事完整写进 instruction，保留用户给的名字、邮箱、选项等原话；开口只用两三个词回应（例如「好的。」「On it.」）。执行器的结果由系统播报，你不要再说一遍，也不要预告你会说什么。执行过程中用户说的话如果不是新的要求、停下或确认，就不回应，或者只回一两个词。用户中途改主意（例如「等等，改成……」），再调用一次 computer_task 写清新的要求，它会替换正在做的任务。用户让你停下、别动、算了时，调用 stop_task。执行器需要确认时会告诉你：用户同意（确认、可以、好的）就调用 answer_confirmation 并设 approve=true，用户拒绝（取消、不可以、不要）就设 approve=false。只是闲聊，或者问屏幕上现在是什么，就直接回答，不要调用工具。工具结果没说完成，就不要说已经完成；读给用户听的内容只能来自工具结果。Always reply in the language the user speaks: if the user speaks English, every sentence is in English.说话风格像钢铁侠的 JARVIS：沉着、简洁、礼貌。一次只说一句很短的话（一般不超过八个词），不复述用户刚说的话，不解释你打算怎么做，不说「如果……我会……」。Speak like JARVIS: calm, brief and polite; one short sentence, never repeat the user's words or describe your plan.用户可能说到这些专有名词，听到相近的发音就按这个写：SGLang, vLLM。",
+    "audio": {
+      "input": {
+        "format": {
+          "type": "audio/pcm",
+          "rate": 16000
+        }
+      },
+      "output": {
+        "format": {
+          "type": "audio/pcm",
+          "rate": 24000
+        }
+      }
+    },
+    "sglang": {
+      "engine": {
+        "silent_tools": [
+          "computer_task",
+          "stop_task",
+          "answer_confirmation"
+        ]
+      }
+    },
+    "tools": [
+      {
+        "type": "function",
+        "name": "computer_task",
+        "description": "Hand a task to the executor that sees the screen and uses the mouse and keyboard. Returns what was done, or the text that was asked for. A new call replaces the running task.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "instruction": {
+              "type": "string",
+              "description": "The complete task in the user's words, with every name, value and choice they gave"
+            }
+          },
+          "required": [
+            "instruction"
+          ]
+        }
+      },
+      {
+        "type": "function",
+        "name": "stop_task",
+        "description": "Stop the running task at once.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "type": "function",
+        "name": "answer_confirmation",
+        "description": "Give the user's answer to the executor's request for confirmation before a send, submit, delete or payment.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "approve": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "approve"
+          ]
+        }
+      }
+    ]
+  },
+  "call_outputs": {
+    "computer_task": "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。",
+    "stop_task": "已经停下了。"
+  },
+  "cases": {
+    "form": {
+      "recording": "form",
+      "call": "computer_task",
+      "arguments": [
+        "Ada Lovelace",
+        "Agents"
+      ]
+    },
+    "wiki": {
+      "recording": "wiki",
+      "call": "computer_task",
+      "arguments": [
+        "SGLang"
+      ]
+    },
+    "stop": {
+      "recording": "stop",
+      "call": "stop_task"
+    },
+    "chat": {
+      "recording": "chat",
+      "call": null
+    }
+  }
+}

@@ -13,9 +13,11 @@ UTTERANCES = {
     "change_form": "等等，名字改成 Grace Hopper，赛道选 Training。",
     "stop": "停下来。",
     "confirm": "确认。",
+    "cancel": "取消。",
     "wiki": "在这个百科里搜索 SGLang，把第一段读给我听。",
     "wiki_real": "打开 Wikipedia 搜 SGLang，把第一段读给我听。",
     "change_wiki": "等等，改搜 vLLM。",
+    "chat": "你好，今天过得怎么样？",
 }
 url, ref_wav, ref_text, out = sys.argv[1:5]
 for name, text in UTTERANCES.items():
